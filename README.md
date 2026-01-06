@@ -1,7 +1,14 @@
 # 🧠 Brain Tumor Detection using Deep Learning
 
-This project is a **deep learning–based web application** for **multi-class brain tumor detection** from MRI images.  
-It uses **Convolutional Neural Networks (CNN)** and **VGG16 transfer learning**, and is deployed as an interactive **Streamlit web app**.
+The **Brain Tumor Classification System** is a **deep learning–based web application** designed to assist in the automated analysis of **brain MRI scans** for **multi-class braintumor detection and classification**.
+
+It uses **Convolutional Neural Networks (CNN)** and **VGG16 transfer learning**, and is deployed via **Streamlit**, where the system allows users to upload MRI images and receive:
+
+- **Real-time tumor classification**
+- **Model confidence scores**
+- **Probability distribution across tumor classes**
+
+This project demonstrates an end-to-end **machine learning production pipeline** — from dataset preprocessing and model training to UI development and cloud deployment.
 
 ---
 
@@ -35,21 +42,16 @@ The model classifies MRI images into the following categories:
 
 ---
 
-## ⚙️ Tech Stack
+## 🛠️ Technology Stack
 
-### Programming & Frameworks
-- Python
-- TensorFlow / Keras
-
-### Libraries
-- NumPy
-- Pillow
-- Streamlit
-
-### Tools & Deployment
-- Git & GitHub
-- Git LFS (for large model files)
-- Streamlit Cloud
+| Component | Tools |
+|----------|--------|
+| Deep Learning | TensorFlow (CNN) |
+| Data Processing | NumPy, PIL |
+| Visualization UI | Streamlit |
+| Training Evaluation | Keras |
+| Deployment | GitHub + Streamlit Cloud |
+| Version Control | Git + Git LFS |
 
 ---
 
@@ -112,5 +114,6 @@ streamlit run app.py
 ## 🙌 Acknowledgements
 
 This project was built as part of hands-on learning in deep learning and computer vision, focusing on real-world deployment and best engineering practices.
+
 
 
