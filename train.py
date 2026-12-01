@@ -17,15 +17,19 @@ import os
 
 import numpy as np
 import tensorflow as tf
-from tensorflow.keras import Input
-from tensorflow.keras.applications import VGG16
-from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
-from tensorflow.keras.layers import (
+from keras import Input
+from keras.applications import VGG16
+from keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
+from keras.layers import (
     BatchNormalization, Conv2D, Dense, Dropout, GlobalAveragePooling2D, MaxPooling2D,
 )
-from tensorflow.keras.models import Model, Sequential
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.preprocessing.image import ImageDataGenerator
+from keras.models import Model, Sequential
+from keras.optimizers import Adam
+
+# Keras 3 dropped ImageDataGenerator from the standalone `keras` package; it is
+# only available through TensorFlow's legacy tf.keras. tf.keras is created
+# lazily at runtime, so Pylance can't resolve it statically - hence the ignore.
+from tensorflow.keras.preprocessing.image import ImageDataGenerator  # pyright: ignore[reportMissingImports]
 from sklearn.metrics import classification_report, confusion_matrix
 
 from preprocess import IMG_SIZE, RESCALE, VGG16 as VGG16_MODE, get_preprocessing_function

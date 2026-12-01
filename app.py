@@ -4,7 +4,7 @@ import os
 import numpy as np
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
-from tensorflow.keras.models import load_model
+from keras.models import load_model
 
 from preprocess import RESCALE, preprocess_image
 
