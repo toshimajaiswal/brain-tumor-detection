@@ -19,7 +19,7 @@ import numpy as np
 import tensorflow as tf
 from keras import Input
 from keras.applications import VGG16
-from keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
+from keras.callbacks import BackupAndRestore, EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
 from keras.layers import (
     BatchNormalization, Conv2D, Dense, Dropout, GlobalAveragePooling2D, MaxPooling2D,
 )
@@ -45,9 +45,43 @@ INFO_PATH = os.path.join(MODEL_DIR, "model_info.json")
 BATCH_SIZE = 32
 SEED = 42
 
+BACKUP_DIR = os.path.join(MODEL_DIR, "training_backup")
+
 tf.random.set_seed(SEED)
 np.random.seed(SEED)
 os.makedirs(MODEL_DIR, exist_ok=True)
+
+
+# ==============================
+# RETRY TRANSIENT IMAGE READ ERRORS
+# ==============================
+# On Windows, opening an image can fail now and then (e.g. OSError Errno 22)
+# while antivirus, indexing or backup software briefly locks the file. One such
+# failure would otherwise kill a multi-hour training run, so retry a few times.
+# ImageDataGenerator loads every image through keras' image_utils.load_img.
+def _install_load_img_retry(attempts=5, delay=1.0):
+    import time
+    from keras.src.utils import image_utils
+
+    original = image_utils.load_img
+    if getattr(original, "_with_retry", False):
+        return
+
+    def load_img_with_retry(path, *args, **kwargs):
+        for attempt in range(1, attempts + 1):
+            try:
+                return original(path, *args, **kwargs)
+            except OSError as e:
+                if attempt == attempts:
+                    raise
+                print(f"\n⚠️  Could not read {path} ({e}); retry {attempt}/{attempts - 1}...")
+                time.sleep(delay * attempt)
+
+    load_img_with_retry._with_retry = True
+    image_utils.load_img = load_img_with_retry
+
+
+_install_load_img_retry()
 
 
 # ==============================
@@ -87,8 +121,16 @@ def make_generators(preprocessing_mode):
     return train_gen, val_gen, test_gen
 
 
-def callbacks(checkpoint_path):
+def callbacks(checkpoint_path, run_name):
+    backup_dir = os.path.join(BACKUP_DIR, run_name)
+    if os.path.isdir(backup_dir):
+        print(f"\n🔁 Found an interrupted run in {backup_dir}: resuming from its last completed epoch.")
     return [
+        # Saves full training state after every epoch. If training crashes or is
+        # stopped, rerunning the same command resumes from the last finished epoch.
+        # The backup is deleted automatically once training finishes.
+        # (Early-stopping and checkpoint "best so far" scores restart on resume.)
+        BackupAndRestore(backup_dir, double_checkpoint=True),
         ModelCheckpoint(checkpoint_path, monitor="val_loss", save_best_only=True, verbose=1),
         EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True, verbose=1),
         ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, verbose=1),
@@ -142,7 +184,7 @@ def train_custom_cnn(epochs):
     model.compile(optimizer=Adam(1e-3), loss="categorical_crossentropy", metrics=["accuracy"])
 
     path = os.path.join(MODEL_DIR, "custom_cnn_model.keras")
-    model.fit(train_gen, validation_data=val_gen, epochs=epochs, callbacks=callbacks(path))
+    model.fit(train_gen, validation_data=val_gen, epochs=epochs, callbacks=callbacks(path, "custom_cnn"))
     model.save(path)  # best weights restored by EarlyStopping
     print(f"✅ Custom CNN saved as {path}")
 
@@ -171,7 +213,7 @@ def train_vgg16(epochs):
 
     # Phase 1: train only the new classifier head
     model.compile(optimizer=Adam(1e-3), loss="categorical_crossentropy", metrics=["accuracy"])
-    model.fit(train_gen, validation_data=val_gen, epochs=epochs, callbacks=callbacks(path))
+    model.fit(train_gen, validation_data=val_gen, epochs=epochs, callbacks=callbacks(path, "vgg16_head"))
 
     # Phase 2: fine-tune the last conv block with a small learning rate
     print("\nFine-tuning VGG16 block5...")
@@ -179,7 +221,7 @@ def train_vgg16(epochs):
         layer.trainable = layer.name.startswith("block5")
     model.compile(optimizer=Adam(1e-5), loss="categorical_crossentropy", metrics=["accuracy"])
     model.fit(train_gen, validation_data=val_gen, epochs=max(1, epochs // 2),
-              callbacks=callbacks(path))
+              callbacks=callbacks(path, "vgg16_finetune"))
 
     model.save(path)
     print(f"✅ VGG16 saved as {path}")
