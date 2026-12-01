@@ -1,29 +1,49 @@
+"""Shared image preprocessing for training and inference.
+
+Keeping this in one place guarantees the Streamlit app feeds images to a
+model exactly the way that model saw them during training.
+"""
+
 import numpy as np
-from tensorflow.keras.preprocessing import image
+from PIL import Image
+from tensorflow.keras.applications.vgg16 import preprocess_input as vgg16_preprocess_input
 
 # Image size used during training
 IMG_SIZE = 224
 
+# Preprocessing modes
+RESCALE = "rescale"  # pixels / 255 -> [0, 1]   (custom CNN, legacy .h5 models)
+VGG16 = "vgg16"      # ImageNet mean subtraction, RGB -> BGR (fine-tuned VGG16)
 
-def preprocess_image(img_path):
+
+def rescale(x):
+    return x / 255.0
+
+
+def get_preprocessing_function(mode):
+    """Return a function mapping float pixel arrays in [0, 255] to model input."""
+    if mode == RESCALE:
+        return rescale
+    if mode == VGG16:
+        return vgg16_preprocess_input
+    raise ValueError(f"Unknown preprocessing mode: {mode!r}")
+
+
+def preprocess_image(img, mode=RESCALE):
     """
-    Preprocess a single MRI image for brain tumor prediction.
-    Matches training-time preprocessing:
-    - Resize to 224x224
-    - Normalize pixel values
-    - Add batch dimension
+    Preprocess a single MRI image for prediction.
+
+    `img` can be a file path, a file-like object (e.g. a Streamlit upload)
+    or a PIL image. Returns an array of shape (1, IMG_SIZE, IMG_SIZE, 3).
     """
+    if not isinstance(img, Image.Image):
+        img = Image.open(img)
 
-    # Load and resize image
-    img = image.load_img(img_path, target_size=(IMG_SIZE, IMG_SIZE))
+    # Same as Keras load_img: force RGB (MRIs are often grayscale) and resize
+    img = img.convert("RGB").resize((IMG_SIZE, IMG_SIZE), Image.NEAREST)
 
-    # Convert to numpy array
-    img_array = image.img_to_array(img)
-
-    # Normalize (same as rescale=1./255 in ImageDataGenerator)
-    img_array = img_array / 255.0
+    img_array = np.array(img, dtype=np.float32)  # writable copy
+    img_array = get_preprocessing_function(mode)(img_array)
 
     # Add batch dimension -> (1, 224, 224, 3)
-    img_array = np.expand_dims(img_array, axis=0)
-
-    return img_array
+    return np.expand_dims(img_array, axis=0)

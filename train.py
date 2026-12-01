@@ -1,137 +1,225 @@
+"""Train the custom CNN and the VGG16 transfer-learning model.
+
+Usage:
+    python train.py                    # train both models
+    python train.py --models cnn       # train only the custom CNN
+    python train.py --epochs 30
+
+Outputs (in model/):
+    custom_cnn_model.keras, vgg16_model.keras
+    model_info.json  -> class names + the preprocessing each model expects,
+                        read by app.py so inference always matches training.
+"""
+
+import argparse
+import json
 import os
+
+import numpy as np
 import tensorflow as tf
-from tensorflow.keras.preprocessing.image import ImageDataGenerator
-from tensorflow.keras.models import Sequential, Model
-from tensorflow.keras.layers import Conv2D, MaxPooling2D, Flatten, Dense, Dropout
+from tensorflow.keras import Input
 from tensorflow.keras.applications import VGG16
+from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
+from tensorflow.keras.layers import (
+    BatchNormalization, Conv2D, Dense, Dropout, GlobalAveragePooling2D, MaxPooling2D,
+)
+from tensorflow.keras.models import Model, Sequential
 from tensorflow.keras.optimizers import Adam
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+from sklearn.metrics import classification_report, confusion_matrix
+
+from preprocess import IMG_SIZE, RESCALE, VGG16 as VGG16_MODE, get_preprocessing_function
 
 # ==============================
 # CONFIGURATION
 # ==============================
 TRAIN_DIR = "dataset/Training"
 TEST_DIR = "dataset/Testing"
+MODEL_DIR = "model"
+INFO_PATH = os.path.join(MODEL_DIR, "model_info.json")
 
-IMG_SIZE = 224
 BATCH_SIZE = 32
-EPOCHS = 20
+SEED = 42
 
-os.makedirs("model", exist_ok=True)
+tf.random.set_seed(SEED)
+np.random.seed(SEED)
+os.makedirs(MODEL_DIR, exist_ok=True)
+
 
 # ==============================
 # DATA GENERATORS
 # ==============================
-train_datagen = ImageDataGenerator(
-    rescale=1./255,
-    shear_range=0.2,
-    zoom_range=0.2,
-    horizontal_flip=True,
-    validation_split=0.2
-)
+def make_generators(preprocessing_mode):
+    preprocess_fn = get_preprocessing_function(preprocessing_mode)
+    flow_args = dict(
+        target_size=(IMG_SIZE, IMG_SIZE),
+        batch_size=BATCH_SIZE,
+        class_mode="categorical",
+    )
 
-train_generator = train_datagen.flow_from_directory(
-    TRAIN_DIR,
-    target_size=(IMG_SIZE, IMG_SIZE),
-    batch_size=BATCH_SIZE,
-    class_mode="categorical",
-    subset="training"
-)
+    # Augmentation only for the training subset
+    train_datagen = ImageDataGenerator(
+        preprocessing_function=preprocess_fn,
+        shear_range=0.2,
+        zoom_range=0.2,
+        horizontal_flip=True,
+        validation_split=0.2,
+    )
+    # Same split, but no augmentation -> honest validation scores
+    val_datagen = ImageDataGenerator(
+        preprocessing_function=preprocess_fn,
+        validation_split=0.2,
+    )
+    test_datagen = ImageDataGenerator(preprocessing_function=preprocess_fn)
 
-val_generator = train_datagen.flow_from_directory(
-    TRAIN_DIR,
-    target_size=(IMG_SIZE, IMG_SIZE),
-    batch_size=BATCH_SIZE,
-    class_mode="categorical",
-    subset="validation"
-)
+    train_gen = train_datagen.flow_from_directory(
+        TRAIN_DIR, subset="training", shuffle=True, seed=SEED, **flow_args)
+    val_gen = val_datagen.flow_from_directory(
+        TRAIN_DIR, subset="validation", shuffle=False, **flow_args)
+    # shuffle=False is required so predictions line up with test_gen.classes
+    test_gen = test_datagen.flow_from_directory(
+        TEST_DIR, shuffle=False, **flow_args)
 
-test_datagen = ImageDataGenerator(rescale=1./255)
-test_generator = test_datagen.flow_from_directory(
-    TEST_DIR,
-    target_size=(IMG_SIZE, IMG_SIZE),
-    batch_size=BATCH_SIZE,
-    class_mode="categorical",
-    shuffle=False
-)
+    return train_gen, val_gen, test_gen
 
-NUM_CLASSES = train_generator.num_classes
 
-print("\nClass indices:", train_generator.class_indices)
+def callbacks(checkpoint_path):
+    return [
+        ModelCheckpoint(checkpoint_path, monitor="val_loss", save_best_only=True, verbose=1),
+        EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True, verbose=1),
+        ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, verbose=1),
+    ]
+
+
+def evaluate(model, test_gen, name):
+    print(f"\nEvaluating {name} on test data:")
+    loss, acc = model.evaluate(test_gen, verbose=1)
+    test_gen.reset()
+    y_pred = np.argmax(model.predict(test_gen, verbose=1), axis=1)
+    class_names = list(test_gen.class_indices.keys())
+    print(classification_report(test_gen.classes, y_pred, target_names=class_names, digits=4))
+    print("Confusion matrix (rows = true, cols = predicted):")
+    print(confusion_matrix(test_gen.classes, y_pred))
+    return {"test_accuracy": round(float(acc), 4), "test_loss": round(float(loss), 4)}
+
 
 # =====================================================
 # MODEL 1: CUSTOM CNN
 # =====================================================
-print("\nTraining Custom CNN...")
+def train_custom_cnn(epochs):
+    print("\n========== Training Custom CNN ==========")
+    train_gen, val_gen, test_gen = make_generators(RESCALE)
 
-custom_cnn = Sequential([
-    Conv2D(32, (3,3), activation='relu', input_shape=(IMG_SIZE, IMG_SIZE, 3)),
-    MaxPooling2D(2,2),
+    model = Sequential([
+        Input(shape=(IMG_SIZE, IMG_SIZE, 3)),
+        Conv2D(32, (3, 3), activation="relu", padding="same"),
+        BatchNormalization(),
+        MaxPooling2D(2, 2),
 
-    Conv2D(64, (3,3), activation='relu'),
-    MaxPooling2D(2,2),
+        Conv2D(64, (3, 3), activation="relu", padding="same"),
+        BatchNormalization(),
+        MaxPooling2D(2, 2),
 
-    Conv2D(128, (3,3), activation='relu'),
-    MaxPooling2D(2,2),
+        Conv2D(128, (3, 3), activation="relu", padding="same"),
+        BatchNormalization(),
+        MaxPooling2D(2, 2),
 
-    Flatten(),
-    Dense(128, activation='relu'),
-    Dropout(0.5),
-    Dense(NUM_CLASSES, activation='softmax')
-])
+        Conv2D(256, (3, 3), activation="relu", padding="same"),
+        BatchNormalization(),
+        MaxPooling2D(2, 2),
 
-custom_cnn.compile(
-    optimizer='adam',
-    loss='categorical_crossentropy',
-    metrics=['accuracy']
-)
+        # GlobalAveragePooling instead of Flatten: ~100x fewer dense weights,
+        # far smaller model file and less overfitting
+        GlobalAveragePooling2D(),
+        Dense(128, activation="relu"),
+        Dropout(0.5),
+        Dense(train_gen.num_classes, activation="softmax"),
+    ])
+    model.compile(optimizer=Adam(1e-3), loss="categorical_crossentropy", metrics=["accuracy"])
 
-custom_cnn.fit(
-    train_generator,
-    validation_data=val_generator,
-    epochs=EPOCHS
-)
+    path = os.path.join(MODEL_DIR, "custom_cnn_model.keras")
+    model.fit(train_gen, validation_data=val_gen, epochs=epochs, callbacks=callbacks(path))
+    model.save(path)  # best weights restored by EarlyStopping
+    print(f"✅ Custom CNN saved as {path}")
 
-print("\nEvaluating Custom CNN on test data:")
-custom_cnn.evaluate(test_generator)
+    metrics = evaluate(model, test_gen, "Custom CNN")
+    return train_gen.class_indices, {
+        "file": os.path.basename(path), "preprocessing": RESCALE, **metrics}
 
-custom_cnn.save("model/custom_cnn_model.h5")
-print("✅ Custom CNN saved as model/custom_cnn_model.h5")
 
 # =====================================================
-# MODEL 2: VGG16 (TRANSFER LEARNING)
+# MODEL 2: VGG16 (TRANSFER LEARNING + FINE-TUNING)
 # =====================================================
-print("\nTraining VGG16 model...")
+def train_vgg16(epochs):
+    print("\n========== Training VGG16 ==========")
+    train_gen, val_gen, test_gen = make_generators(VGG16_MODE)
 
-vgg_base = VGG16(
-    weights="imagenet",
-    include_top=False,
-    input_shape=(IMG_SIZE, IMG_SIZE, 3)
-)
+    base = VGG16(weights="imagenet", include_top=False, input_shape=(IMG_SIZE, IMG_SIZE, 3))
+    base.trainable = False
 
-for layer in vgg_base.layers:
-    layer.trainable = False
+    x = GlobalAveragePooling2D()(base.output)
+    x = Dense(256, activation="relu")(x)
+    x = Dropout(0.5)(x)
+    outputs = Dense(train_gen.num_classes, activation="softmax")(x)
+    model = Model(inputs=base.input, outputs=outputs)
 
-x = Flatten()(vgg_base.output)
-x = Dense(256, activation="relu")(x)
-x = Dropout(0.5)(x)
-outputs = Dense(NUM_CLASSES, activation="softmax")(x)
+    path = os.path.join(MODEL_DIR, "vgg16_model.keras")
 
-vgg_model = Model(inputs=vgg_base.input, outputs=outputs)
+    # Phase 1: train only the new classifier head
+    model.compile(optimizer=Adam(1e-3), loss="categorical_crossentropy", metrics=["accuracy"])
+    model.fit(train_gen, validation_data=val_gen, epochs=epochs, callbacks=callbacks(path))
 
-vgg_model.compile(
-    optimizer=Adam(),
-    loss="categorical_crossentropy",
-    metrics=["accuracy"]
-)
+    # Phase 2: fine-tune the last conv block with a small learning rate
+    print("\nFine-tuning VGG16 block5...")
+    for layer in base.layers:
+        layer.trainable = layer.name.startswith("block5")
+    model.compile(optimizer=Adam(1e-5), loss="categorical_crossentropy", metrics=["accuracy"])
+    model.fit(train_gen, validation_data=val_gen, epochs=max(1, epochs // 2),
+              callbacks=callbacks(path))
 
-vgg_model.fit(
-    train_generator,
-    validation_data=val_generator,
-    epochs=EPOCHS
-)
+    model.save(path)
+    print(f"✅ VGG16 saved as {path}")
 
-print("\nEvaluating VGG16 on test data:")
-vgg_model.evaluate(test_generator)
+    metrics = evaluate(model, test_gen, "VGG16")
+    return train_gen.class_indices, {
+        "file": os.path.basename(path), "preprocessing": VGG16_MODE, **metrics}
 
-vgg_model.save("model/vgg16_model.h5")
-print("✅ VGG16 model saved as model/vgg16_model.h5")
+
+# =====================================================
+# MAIN
+# =====================================================
+def save_info(class_indices, model_key, model_entry):
+    info = {"class_names": [], "models": {}}
+    if os.path.exists(INFO_PATH):
+        with open(INFO_PATH) as f:
+            info = json.load(f)
+    class_names = [name for name, _ in sorted(class_indices.items(), key=lambda kv: kv[1])]
+    if info.get("class_names") and info["class_names"] != class_names:
+        raise RuntimeError(
+            f"Class order changed: {info['class_names']} -> {class_names}. "
+            f"Delete {INFO_PATH} and retrain all models.")
+    info["class_names"] = class_names
+    info["models"][model_key] = model_entry
+    with open(INFO_PATH, "w") as f:
+        json.dump(info, f, indent=2)
+    print(f"📝 Updated {INFO_PATH}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--models", nargs="+", choices=["cnn", "vgg16"], default=["cnn", "vgg16"])
+    parser.add_argument("--epochs", type=int, default=20,
+                        help="max epochs (early stopping may end sooner)")
+    args = parser.parse_args()
+
+    if "cnn" in args.models:
+        class_indices, entry = train_custom_cnn(args.epochs)
+        save_info(class_indices, "custom_cnn", entry)
+    if "vgg16" in args.models:
+        class_indices, entry = train_vgg16(args.epochs)
+        save_info(class_indices, "vgg16", entry)
+
+
+if __name__ == "__main__":
+    main()
