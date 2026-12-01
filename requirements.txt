@@ -2,5 +2,6 @@
 # Python 3.10 - 3.13 (TensorFlow 2.20 does not support Python 3.14)
 streamlit>=1.50,<2
 tensorflow>=2.16,<2.21
+keras>=3.0,<4
 numpy>=1.26,<2.3
 pillow>=10.0

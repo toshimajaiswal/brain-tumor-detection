@@ -6,7 +6,7 @@ model exactly the way that model saw them during training.
 
 import numpy as np
 from PIL import Image
-from tensorflow.keras.applications.vgg16 import preprocess_input as vgg16_preprocess_input
+from keras.applications.vgg16 import preprocess_input as vgg16_preprocess_input
 
 # Image size used during training
 IMG_SIZE = 224
